@@ -1,6 +1,7 @@
 import Fastify from "fastify";
 import { checkDbReady } from "./db/client.js";
 import { authRoutes } from "./modules/auth/routes.js";
+import { messagesRoutes } from "./modules/messages/routes.js";
 
 export function buildServer() {
   const app = Fastify({
@@ -26,6 +27,7 @@ export function buildServer() {
   });
 
   app.register(authRoutes);
+  app.register(messagesRoutes);
 
   return app;
 }
