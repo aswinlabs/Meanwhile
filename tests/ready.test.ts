@@ -8,7 +8,7 @@ describe("GET /ready", () => {
   });
 
   it("returns 200 when database is ready", async () => {
-    const app = buildServer();
+    const app = buildServer({ generateReply: async () => "unused" });
     const response = await app.inject({ method: "GET", url: "/ready" });
 
     expect(response.statusCode).toBe(200);

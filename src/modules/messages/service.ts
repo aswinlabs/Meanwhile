@@ -1,11 +1,23 @@
 import { z } from "zod";
 import type { Message } from "../../db/schema.js";
+import type {
+  GenerateReplyFn,
+  LlmHistoryMessage,
+  LlmMessageRole,
+} from "../llm/gemini.js";
+import { renderSystemPrompt } from "../llm/prompt.js";
 import {
+  findHistoryForMessage,
   findMessageByUserAndClientId,
+  findReplyByReplyToId,
+  insertAssistantReplyIfAbsent,
   insertUserMessageIfAbsent,
+  type HistoryRow,
 } from "./repository.js";
 
 export const MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
+export const HISTORY_MAX_MESSAGES = 20;
+export const HISTORY_MAX_CHARS = 16_000;
 
 export const createMessageBodySchema = z.strictObject({
   clientMessageId: z.uuid(),
@@ -30,6 +42,17 @@ export interface MessageResponse {
   content: string;
   composedAt: string | null;
   ingestedAt: string;
+}
+
+export interface ReplyResponse {
+  id: string;
+  content: string;
+  ingestedAt: string;
+}
+
+export interface MessageWithReplyResponse {
+  message: MessageResponse;
+  reply: ReplyResponse;
 }
 
 export type IngestUserMessageResult =
@@ -90,6 +113,91 @@ export async function ingestUserMessage(input: {
   return { outcome: "conflict" };
 }
 
+function toLlmRole(role: string): LlmMessageRole {
+  if (role === "user" || role === "assistant") {
+    return role;
+  }
+  throw new Error(`Unexpected message role: ${role}`);
+}
+
+export function selectHistoryWithinCharLimit(
+  rowsDesc: HistoryRow[],
+  maxChars = HISTORY_MAX_CHARS,
+): LlmHistoryMessage[] {
+  if (rowsDesc.length === 0) {
+    return [];
+  }
+
+  const selected: LlmHistoryMessage[] = [
+    { role: toLlmRole(rowsDesc[0].role), content: rowsDesc[0].content },
+  ];
+  let totalChars = rowsDesc[0].content.length;
+
+  for (let i = 1; i < rowsDesc.length; i++) {
+    const row = rowsDesc[i];
+    if (totalChars + row.content.length > maxChars) {
+      break;
+    }
+    selected.push({ role: toLlmRole(row.role), content: row.content });
+    totalChars += row.content.length;
+  }
+
+  return selected.reverse();
+}
+
+export async function getOrGenerateReply(input: {
+  message: Message;
+  generateReply: GenerateReplyFn;
+  now?: Date;
+}): Promise<Message> {
+  const existingReply = await findReplyByReplyToId(
+    input.message.userId,
+    input.message.id,
+  );
+  if (existingReply) {
+    return existingReply;
+  }
+
+  const historyRowsDesc = await findHistoryForMessage(
+    input.message.userId,
+    input.message.id,
+    HISTORY_MAX_MESSAGES,
+  );
+  const history = selectHistoryWithinCharLimit(
+    historyRowsDesc,
+    HISTORY_MAX_CHARS,
+  );
+
+  const systemPrompt = renderSystemPrompt({
+    now: input.now ?? new Date(),
+    writtenAt: input.message.composedAt ?? input.message.ingestedAt,
+  });
+
+  // Intentionally called outside any DB transaction.
+  const replyContent = await input.generateReply(systemPrompt, history);
+
+  const insertedReply = await insertAssistantReplyIfAbsent({
+    userId: input.message.userId,
+    replyToId: input.message.id,
+    content: replyContent,
+  });
+  if (insertedReply) {
+    return insertedReply;
+  }
+
+  const winningReply = await findReplyByReplyToId(
+    input.message.userId,
+    input.message.id,
+  );
+  if (!winningReply) {
+    throw new Error(
+      `Reply conflict on message ${input.message.id.toString()} but no winning row found`,
+    );
+  }
+
+  return winningReply;
+}
+
 export function toMessageResponse(row: Message): MessageResponse {
   if (row.clientMessageId === null) {
     throw new Error(`Expected user message ${row.id.toString()} to have clientMessageId`);
@@ -100,6 +208,14 @@ export function toMessageResponse(row: Message): MessageResponse {
     clientMessageId: row.clientMessageId,
     content: row.content,
     composedAt: row.composedAt ? row.composedAt.toISOString() : null,
+    ingestedAt: row.ingestedAt.toISOString(),
+  };
+}
+
+export function toReplyResponse(row: Message): ReplyResponse {
+  return {
+    id: row.id.toString(),
+    content: row.content,
     ingestedAt: row.ingestedAt.toISOString(),
   };
 }

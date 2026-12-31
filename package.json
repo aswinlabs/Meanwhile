@@ -6,7 +6,7 @@
   "scripts": {
     "test": "vitest run",
     "dev": "tsx watch src/index.ts",
-    "build": "tsc",
+    "build": "tsc && node -e \"const fs=require('node:fs'); fs.mkdirSync('dist/prompts',{recursive:true}); fs.copyFileSync('src/prompts/system.md','dist/prompts/system.md');\"",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
     "db:up": "docker compose up -d",

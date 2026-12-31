@@ -4,13 +4,23 @@ import {
   requireAuth,
   sendUnauthorized,
 } from "../auth/hook.js";
+import { LlmProviderError, type GenerateReplyFn } from "../llm/gemini.js";
 import {
   createMessageBodySchema,
+  getOrGenerateReply,
   ingestUserMessage,
   toMessageResponse,
+  toReplyResponse,
 } from "./service.js";
 
-export async function messagesRoutes(app: FastifyInstance): Promise<void> {
+export interface MessagesRoutesOptions {
+  generateReply: GenerateReplyFn;
+}
+
+export async function messagesRoutes(
+  app: FastifyInstance,
+  options: MessagesRoutesOptions,
+): Promise<void> {
   app.post(
     "/v1/messages",
     { onRequest: requireAuth },
@@ -35,16 +45,48 @@ export async function messagesRoutes(app: FastifyInstance): Promise<void> {
           composedAt: parsed.data.composedAt,
         });
 
-        if (result.outcome === "created") {
-          return reply.code(201).send(toMessageResponse(result.message));
+        if (result.outcome === "conflict") {
+          return reply.code(409).send({ error: "Conflict" });
         }
 
-        if (result.outcome === "duplicate") {
-          return reply.code(200).send(toMessageResponse(result.message));
-        }
+        const assistantReply = await getOrGenerateReply({
+          message: result.message,
+          generateReply: options.generateReply,
+        });
 
-        return reply.code(409).send({ error: "Conflict" });
+        const statusCode = result.outcome === "created" ? 201 : 200;
+        return reply.code(statusCode).send({
+          message: toMessageResponse(result.message),
+          reply: toReplyResponse(assistantReply),
+        });
       } catch (err) {
+        if (err instanceof LlmProviderError) {
+          if (err.kind === "rate_limited") {
+            const retryAfter = err.retryAfter ?? "60";
+            request.log.warn(
+              {
+                errorKind: err.kind,
+                providerStatus: err.status,
+                retryAfter,
+              },
+              "Reply generation rate limited by provider",
+            );
+            return reply
+              .header("Retry-After", retryAfter)
+              .code(503)
+              .send({ error: "Service Unavailable" });
+          }
+
+          request.log.error(
+            {
+              errorKind: err.kind,
+              providerStatus: err.status,
+            },
+            "Reply generation failed at provider",
+          );
+          return reply.code(502).send({ error: "Bad Gateway" });
+        }
+
         if (isDatabaseUnavailableError(err)) {
           request.log.error(
             { err },

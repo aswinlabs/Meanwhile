@@ -3,7 +3,7 @@ import { buildServer } from "../src/app.js";
 
 describe("GET /health", () => {
   it("returns ok status", async () => {
-    const app = buildServer();
+    const app = buildServer({ generateReply: async () => "unused" });
     const response = await app.inject({ method: "GET", url: "/health" });
 
     expect(response.statusCode).toBe(200);

@@ -19,7 +19,7 @@ describe("Authentication and GET /v1/me", () => {
   const createdUserIds: string[] = [];
 
   beforeAll(async () => {
-    app = buildServer();
+    app = buildServer({ generateReply: async () => "unused" });
     await app.ready();
   });
 

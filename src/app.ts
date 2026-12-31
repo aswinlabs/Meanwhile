@@ -1,9 +1,25 @@
 import Fastify from "fastify";
+import { env } from "./config/env.js";
 import { checkDbReady } from "./db/client.js";
 import { authRoutes } from "./modules/auth/routes.js";
+import {
+  createGeminiGenerateReply,
+  type GenerateReplyFn,
+} from "./modules/llm/gemini.js";
 import { messagesRoutes } from "./modules/messages/routes.js";
 
-export function buildServer() {
+export interface BuildServerOptions {
+  generateReply?: GenerateReplyFn;
+}
+
+export function buildServer(options: BuildServerOptions = {}) {
+  const generateReply =
+    options.generateReply ??
+    createGeminiGenerateReply({
+      apiKey: env.GEMINI_API_KEY,
+      model: env.LLM_MODEL,
+    });
+
   const app = Fastify({
     logger: {
       redact: ["req.headers.authorization"],
@@ -27,7 +43,7 @@ export function buildServer() {
   });
 
   app.register(authRoutes);
-  app.register(messagesRoutes);
+  app.register(messagesRoutes, { generateReply });
 
   return app;
 }
